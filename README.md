@@ -6,6 +6,10 @@
 - [01-requirements-specification.md](./docs/01-requirements-specification.md) — Đặc tả Yêu cầu Phần mềm (SRS)
 - [02-technology-evaluation-and-adr.md](./docs/02-technology-evaluation-and-adr.md) — Phân tích Công nghệ & Architecture Decision Records (ADR)
 - [03-detailed-implementation-plan.md](./docs/03-detailed-implementation-plan.md) — Kế hoạch Thực hiện Chi tiết (Phase 0 – Phase 5)
+- [04-architecture-contracts-and-data-spec.md](./docs/04-architecture-contracts-and-data-spec.md) — Hợp đồng API, State Machine & Đồng bộ Offline-First
+- [05-security-and-secrets-policy.md](./docs/05-security-and-secrets-policy.md) — Chính sách Bảo mật, Secret & Quyền riêng tư
+- [PROGRESS.md](./docs/PROGRESS.md) — Bảng theo dõi tiến độ sống (Living Tracker)
+- [AGENTS.md](./AGENTS.md) — Quy tắc thống nhất cho AI Coding Agents
 
 ## Cấu trúc Monorepo
 
@@ -22,6 +26,11 @@ AI-Voice-Recognition/
 ```
 
 ## Hướng dẫn Khởi chạy Nhanh (Phase 0)
+
+### 0. Bật Git Pre-commit Secret Guard (bắt buộc sau khi clone)
+```powershell
+git config core.hooksPath .githooks
+```
 
 ### 1. Thiết lập Supabase & Cloudflare R2
 1. Tạo project trên [Supabase](https://supabase.com), bật extension `vector` (`pgvector`), sau đó chạy file SQL migration tại [`apps/api/supabase/migrations/0001_initial_schema.sql`](./apps/api/supabase/migrations/0001_initial_schema.sql) trong **SQL Editor** (đã tích hợp sẵn Multi-tenant `user_id` + **Row-Level Security**).
