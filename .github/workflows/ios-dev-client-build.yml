@@ -14,13 +14,14 @@ on:
       runner:
         description: "GitHub Actions macOS runner pool"
         required: false
-        default: "macos-latest"
+        default: "macos-15-intel"
         type: choice
         options:
+          - macos-15-intel
+          - macos-26-intel
           - macos-latest
           - macos-26
           - macos-15
-          - macos-15-intel
   push:
     tags:
       - "ios-dev-*"
@@ -28,12 +29,26 @@ on:
 jobs:
   build-ios-dev-client:
     name: Build Unsigned iPadOS Dev Client (.ipa)
-    runs-on: ${{ inputs.runner || 'macos-latest' }}
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 45
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Select Xcode 26+ (Swift 6.2+ required by Expo SDK 58)
+        run: |
+          echo "Installed Xcode versions:"
+          ls -d /Applications/Xcode*.app || true
+          XCODE_26=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$XCODE_26" ]; then
+            echo "Selecting $XCODE_26"
+            sudo xcode-select -s "$XCODE_26/Contents/Developer"
+          else
+            echo "WARNING: No Xcode_26*.app found; using default Xcode."
+          fi
+          xcodebuild -version
+          swift --version
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
