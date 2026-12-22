@@ -3,7 +3,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 
 import type {
+  BookmarkTag,
+  Course,
   LectureSession,
+  SessionBookmark,
   TimedToken,
   TranscriptSegment,
 } from "../../../../packages/shared-schemas/src";
@@ -13,15 +16,28 @@ import {
   transcribeAudioFileLocally,
 } from "../../src/asr/whisperEngine";
 import { useLectureAudio } from "../../src/audio/useLectureAudio";
+import { SessionResourcesDrawer } from "../../src/components/BookmarkPanel";
+import { InlineTokenEditor } from "../../src/components/InlineTokenEditor";
 import { SpotifyLyricsList } from "../../src/components/SpotifyLyricsList";
-import type { TranscriptViewMode } from "../../src/components/transcriptParagraphs";
 import { StatusPill } from "../../src/components/StatusPill";
+import { SyncStatusBadge } from "../../src/components/SyncStatusBadge";
+import type { TranscriptViewMode } from "../../src/components/transcriptParagraphs";
 import {
+  attachSessionDocument,
+  countPendingSyncItems,
+  createBookmark,
+  deleteBookmark,
+  editTokenAndLock,
   getCourseById,
   getSessionById,
+  listBookmarksBySession,
+  listDocumentsBySession,
   listSegmentsBySession,
   upsertSegment,
+  type LocalCourseDocument,
 } from "../../src/db/repository";
+import { pickSlideDocument } from "../../src/services/documentPicker";
+import { runOfflineSyncQueue } from "../../src/services/syncEngine";
 import { COLORS } from "../../src/theme/colors";
 import {
   SESSION_STATUS_META,
@@ -30,17 +46,33 @@ import {
   getLanguageOption,
 } from "../../src/utils/format";
 
+type TokenTapMode = "seek" | "edit";
+
 export default function LiveSessionScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const sessionId = id ?? "demo";
 
   const [session, setSession] = useState<LectureSession | null>(null);
+  const [course, setCourse] = useState<Course | null>(null);
   const [segments, setSegments] = useState<TranscriptSegment[]>([]);
+  const [bookmarks, setBookmarks] = useState<SessionBookmark[]>([]);
+  const [documents, setDocuments] = useState<LocalCourseDocument[]>([]);
   const [volatileSegment, setVolatileSegment] = useState<TranscriptSegment | null>(null);
+
   const [asrBusy, setAsrBusy] = useState(false);
   const [asrStatusText, setAsrStatusText] = useState<string>("Pass 1 Local sẵn sàng");
-  const [selectedSeekNotice, setSelectedSeekNotice] = useState<string | null>(null);
+  const [selectedNotice, setSelectedNotice] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<TranscriptViewMode>("paragraph");
+  const [tapMode, setTapMode] = useState<TokenTapMode>("seek");
+  const [showResourcesDrawer, setShowResourcesDrawer] = useState(false);
+
+  const [editingTarget, setEditingTarget] = useState<{
+    segment: TranscriptSegment;
+    token: TimedToken;
+  } | null>(null);
+
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [syncing, setSyncing] = useState(false);
 
   const simTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const simStepRef = useRef(0);
@@ -50,7 +82,11 @@ export default function LiveSessionScreen() {
   const reloadSession = useCallback(() => {
     const loaded = getSessionById(sessionId);
     setSession(loaded);
+    setCourse(loaded ? getCourseById(loaded.courseId) : null);
     setSegments(listSegmentsBySession(sessionId));
+    setBookmarks(listBookmarksBySession(sessionId));
+    setDocuments(listDocumentsBySession(sessionId));
+    setPendingSyncCount(countPendingSyncItems());
   }, [sessionId]);
 
   useEffect(() => {
@@ -69,6 +105,12 @@ export default function LiveSessionScreen() {
     },
   });
 
+  const activeTimestampMs = audio.isRecording
+    ? audio.recordingDurationMs
+    : simRunning
+      ? simCursorMsRef.current
+      : audio.playbackPositionMs;
+
   const handleRunLocalWhisperPass1 = useCallback(async () => {
     if (!session) return;
     if (!audio.audioUri) {
@@ -79,18 +121,19 @@ export default function LiveSessionScreen() {
     setAsrBusy(true);
     setAsrStatusText("Đang chạy Pass 1 Local (Silero VAD + whisper.rn CoreML)...");
     try {
-      const course = getCourseById(session.courseId);
+      const latestCourse = getCourseById(session.courseId);
       const emitted = await transcribeAudioFileLocally({
         audioUri: audio.audioUri,
         sessionId: session.id,
         languageMode: session.languageMode,
-        customGlossary: course?.customGlossary,
+        customGlossary: latestCourse?.customGlossary,
         startingSeqIndex: segments.length,
         callbacks: {
           onVolatileSegment: (vol) => setVolatileSegment(vol),
           onCommittedSegment: (committed) => {
-            upsertSegment(committed, session.userId);
+            upsertSegment(committed, session.userId, { queueSync: true });
             setSegments((prev) => [...prev, committed]);
+            setPendingSyncCount(countPendingSyncItems());
             setVolatileSegment(null);
           },
         },
@@ -127,7 +170,6 @@ export default function LiveSessionScreen() {
       const lineIdx = step % SIMULATED_LECTURE_LINES.length;
       const line = SIMULATED_LECTURE_LINES[lineIdx];
 
-      // Add a 4s lecturer pause every 3 sentences to demonstrate automatic paragraph breaks
       const gapMs = step > 0 && step % 3 === 0 ? 4000 : 350;
       const baseStart = simCursorMsRef.current + gapMs;
       const baseEnd = baseStart + 4600;
@@ -159,8 +201,9 @@ export default function LiveSessionScreen() {
           isVolatile: false,
           tokens: buildTimedTokensForSpan(line, baseStart, baseEnd, session.languageMode),
         };
-        upsertSegment(committed, session.userId);
+        upsertSegment(committed, session.userId, { queueSync: true });
         setSegments((prev) => [...prev, committed]);
+        setPendingSyncCount(countPendingSyncItems());
         setVolatileSegment(null);
       }, 950);
     };
@@ -169,24 +212,128 @@ export default function LiveSessionScreen() {
     simTimerRef.current = setInterval(emitNextSimulatedSentence, 2400);
   }, [segments.length, session, simRunning]);
 
+  const handleOpenInlineEdit = useCallback((segment: TranscriptSegment, token: TimedToken) => {
+    setEditingTarget({ segment, token });
+    setSelectedNotice(
+      `Đang sửa từ "${token.text.trim()}" (${formatDurationMs(token.startMs)}) — ghi âm vẫn tiếp tục.`
+    );
+  }, []);
+
   const handleTapToken = useCallback(
-    async (_segment: TranscriptSegment, token: TimedToken) => {
+    async (segment: TranscriptSegment, token: TimedToken) => {
+      if (tapMode === "edit") {
+        handleOpenInlineEdit(segment, token);
+        return;
+      }
+
       const label = `${formatDurationMs(token.startMs)} — "${token.text.trim()}"`;
       const played = await audio.seekAndPlay(token.startMs);
       if (played) {
-        setSelectedSeekNotice(`Đang phát tại ${label}`);
+        setSelectedNotice(`Đang phát tại ${label}`);
       } else {
-        setSelectedSeekNotice(`Mốc chọn: ${label} (ghi âm hoặc dừng ghi để phát lại audio)`);
+        setSelectedNotice(`Mốc chọn: ${label} (chuyển sang "Sửa từ" hoặc nhấn giữ để sửa)`);
       }
     },
-    [audio]
+    [audio, handleOpenInlineEdit, tapMode]
   );
+
+  const handleSaveTokenEdit = useCallback(
+    (newText: string) => {
+      if (!session || !editingTarget) return;
+      const res = editTokenAndLock({
+        sessionId: session.id,
+        courseId: session.courseId,
+        segmentId: editingTarget.segment.id,
+        tokenId: editingTarget.token.id,
+        newText,
+        userId: session.userId,
+      });
+
+      if (res) {
+        setSegments((prev) =>
+          prev.map((seg) => (seg.id === res.updatedSegment.id ? res.updatedSegment : seg))
+        );
+        setCourse(getCourseById(session.courseId));
+        setPendingSyncCount(countPendingSyncItems());
+        setSelectedNotice(
+          res.learnedTerm
+            ? `Đã khóa USER_LOCKED "${res.learnedTerm}" & thêm vào Từ điển môn học.`
+            : `Đã khóa USER_LOCKED tại ${formatDurationMs(editingTarget.token.startMs)}.`
+        );
+      }
+      setEditingTarget(null);
+    },
+    [editingTarget, session]
+  );
+
+  const handleQuickBookmark = useCallback(
+    (tag: BookmarkTag) => {
+      if (!session) return;
+      const timestampMs =
+        activeTimestampMs > 0
+          ? activeTimestampMs
+          : segments.length > 0
+            ? segments[segments.length - 1].startMs
+            : 0;
+
+      const created = createBookmark({
+        sessionId: session.id,
+        timestampMs,
+        tag,
+        userId: session.userId,
+      });
+      setBookmarks((prev) => [...prev, created].sort((a, b) => a.timestampMs - b.timestampMs));
+      setPendingSyncCount(countPendingSyncItems());
+      setSelectedNotice(`Đã đánh dấu "${tag}" tại ${formatDurationMs(created.timestampMs)} (Offline).`);
+    },
+    [activeTimestampMs, segments, session]
+  );
+
+  const handleDeleteBookmark = useCallback((bookmarkId: string) => {
+    deleteBookmark(bookmarkId);
+    setBookmarks((prev) => prev.filter((b) => b.id !== bookmarkId));
+  }, []);
+
+  const handleAttachSlide = useCallback(async () => {
+    if (!session) return;
+    try {
+      const picked = await pickSlideDocument();
+      if (!picked) return;
+      const attached = attachSessionDocument({
+        courseId: session.courseId,
+        sessionId: session.id,
+        docType: "slide",
+        filename: picked.filename,
+        localUri: picked.localUri,
+        contentType: picked.contentType,
+        sizeBytes: picked.sizeBytes,
+        userId: session.userId,
+      });
+      setDocuments((prev) => [attached, ...prev]);
+      setPendingSyncCount(countPendingSyncItems());
+      setShowResourcesDrawer(true);
+      setSelectedNotice(`Đã đính kèm "${attached.filename}" vào hàng đợi đồng bộ R2.`);
+    } catch (err) {
+      setSelectedNotice(err instanceof Error ? err.message : "Không thể chọn file Slide.");
+    }
+  }, [session]);
+
+  const handleRunSync = useCallback(async () => {
+    setSyncing(true);
+    try {
+      const res = await runOfflineSyncQueue({ retryFailed: true });
+      reloadSession();
+      setSelectedNotice(res.statusMessage);
+    } finally {
+      setSyncing(false);
+    }
+  }, [reloadSession]);
 
   const handleStopAndFinalize = useCallback(async () => {
     const result = await audio.stopRecording();
     reloadSession();
     if (Platform.OS !== "web" && result.uri) {
-      setAsrStatusText("Đã lưu file .m4a bền vững. Bấm 'Chạy Pass 1 Local' để nhận diện Offline.");
+      setAsrStatusText("Đã lưu file .m4a bền vững & đưa vào hàng đợi đồng bộ.");
     }
   }, [audio, reloadSession]);
 
@@ -205,9 +352,6 @@ export default function LiveSessionScreen() {
 
   const statusMeta = SESSION_STATUS_META[session.status];
   const lang = getLanguageOption(session.languageMode);
-  const activeTimestampMs = audio.isRecording
-    ? audio.recordingDurationMs
-    : audio.playbackPositionMs;
   const meterNormalized = Math.min(1, Math.max(0.05, (audio.meteringDb + 60) / 60));
 
   return (
@@ -222,6 +366,11 @@ export default function LiveSessionScreen() {
             <Text style={styles.asrHint}>{asrStatusText}</Text>
           </View>
           <View style={styles.pillGroup}>
+            <SyncStatusBadge
+              pendingCount={pendingSyncCount}
+              syncing={syncing}
+              onPressSync={handleRunSync}
+            />
             <StatusPill label={lang.shortLabel} tone="neutral" />
             <StatusPill
               label={
@@ -235,6 +384,7 @@ export default function LiveSessionScreen() {
         </View>
 
         <View style={styles.telemetryRow}>
+          {/* View Mode Toggle: Paragraph vs Sentence */}
           <View style={styles.modeToggle}>
             <Pressable
               style={[styles.modeBtn, viewMode === "paragraph" && styles.modeBtnActive]}
@@ -253,18 +403,66 @@ export default function LiveSessionScreen() {
               </Text>
             </Pressable>
           </View>
+
+          {/* Interaction Mode Toggle: Seek vs Inline Edit */}
+          <View style={styles.modeToggle}>
+            <Pressable
+              style={[styles.modeBtn, tapMode === "seek" && styles.modeBtnActive]}
+              onPress={() => setTapMode("seek")}
+            >
+              <Text style={[styles.modeBtnText, tapMode === "seek" && styles.modeBtnTextActive]}>
+                Chạm: Nghe lại
+              </Text>
+            </Pressable>
+            <Pressable
+              style={[styles.modeBtn, tapMode === "edit" && styles.modeBtnEditActive]}
+              onPress={() => setTapMode("edit")}
+            >
+              <Text style={[styles.modeBtnText, tapMode === "edit" && styles.modeBtnEditTextActive]}>
+                Chạm: Sửa từ
+              </Text>
+            </Pressable>
+          </View>
+
+          {/* Collapsible Bookmarks / Slides / Glossary Drawer Button */}
+          <Pressable
+            style={[styles.drawerToggle, showResourcesDrawer && styles.drawerToggleActive]}
+            onPress={() => setShowResourcesDrawer((prev) => !prev)}
+          >
+            <Text style={styles.drawerToggleText}>
+              {showResourcesDrawer ? "▲ Ẩn" : "▼"} Bookmark ({bookmarks.length}) · Slide (
+              {documents.length})
+            </Text>
+          </Pressable>
+
           <Text style={styles.telemetryText}>
-            Flush an toàn: {formatDurationMs(audio.lastFlushMs)}
+            Flush: {formatDurationMs(audio.lastFlushMs)}
           </Text>
-          <Text style={styles.telemetryText}>Câu: {segments.length} · Chạm từ để nghe lại</Text>
+
           {audio.isRecording && (
             <View style={styles.meterTrack}>
               <View style={[styles.meterFill, { width: `${Math.round(meterNormalized * 100)}%` }]} />
             </View>
           )}
-          {selectedSeekNotice && <Text style={styles.seekNotice}>{selectedSeekNotice}</Text>}
+          {selectedNotice && <Text style={styles.seekNotice}>{selectedNotice}</Text>}
         </View>
       </View>
+
+      {/* Collapsible Bookmarks, Slide PDFs & Auto-Learned Glossary */}
+      {showResourcesDrawer && (
+        <SessionResourcesDrawer
+          bookmarks={bookmarks}
+          documents={documents}
+          glossary={course?.customGlossary ?? []}
+          onQuickBookmark={handleQuickBookmark}
+          onJumpToTimestamp={(ms) => {
+            audio.seekAndPlay(ms);
+            setSelectedNotice(`Nhảy tới mốc bookmark ${formatDurationMs(ms)}`);
+          }}
+          onDeleteBookmark={handleDeleteBookmark}
+          onAttachSlide={handleAttachSlide}
+        />
+      )}
 
       {/* Interruption / Error Banner (FR-AUDIO-04) */}
       {(audio.interruptionNotice || audio.errorMessage) && (
@@ -283,10 +481,22 @@ export default function LiveSessionScreen() {
         activeTimestampMs={activeTimestampMs}
         isLiveRecording={audio.isRecording || simRunning}
         viewMode={viewMode}
+        editingTokenId={editingTarget?.token.id ?? null}
         onTapToken={handleTapToken}
+        onLongPressToken={handleOpenInlineEdit}
       />
 
-      {/* Bottom Studio Control Dock */}
+      {/* Non-blocking Inline Token Editor (FR-EDIT-01, FR-EDIT-02) */}
+      {editingTarget && (
+        <InlineTokenEditor
+          segment={editingTarget.segment}
+          token={editingTarget.token}
+          onSave={handleSaveTokenEdit}
+          onCancel={() => setEditingTarget(null)}
+        />
+      )}
+
+      {/* Bottom Studio Control Dock + One-Tap Quick Bookmarks */}
       <View style={styles.dock}>
         <View style={styles.dockGroup}>
           <Pressable
@@ -295,23 +505,39 @@ export default function LiveSessionScreen() {
             onPress={audio.togglePlayback}
           >
             <Text style={styles.secondaryBtnText}>
-              {audio.isPlaying ? "⏸ Tạm dừng nghe" : "▶ Phát lại"}{" "}
-              {formatDurationMs(audio.playbackPositionMs)} /{" "}
+              {audio.isPlaying ? "⏸" : "▶"} {formatDurationMs(audio.playbackPositionMs)} /{" "}
               {formatDurationMs(audio.playbackDurationMs)}
             </Text>
+          </Pressable>
+
+          {/* One-Tap Quick Bookmarks right on the main toolbar (FR-EDIT-03) */}
+          <Pressable
+            style={styles.bookmarkBtnUnclear}
+            onPress={() => handleQuickBookmark("unclear")}
+          >
+            <Text style={styles.bookmarkBtnUnclearText}>? Chưa rõ</Text>
+          </Pressable>
+          <Pressable
+            style={styles.bookmarkBtnImportant}
+            onPress={() => handleQuickBookmark("important")}
+          >
+            <Text style={styles.bookmarkBtnImportantText}>★ Quan trọng</Text>
+          </Pressable>
+          <Pressable style={styles.secondaryBtn} onPress={handleAttachSlide}>
+            <Text style={styles.secondaryBtnText}>📄 + Slide</Text>
           </Pressable>
         </View>
 
         <View style={styles.dockGroup}>
           {!audio.isRecording && !audio.isPaused ? (
             <Pressable style={styles.recordBtn} onPress={audio.startRecording}>
-              <Text style={styles.recordBtnText}>● Ghi âm nền (.m4a)</Text>
+              <Text style={styles.recordBtnText}>● Ghi âm (.m4a)</Text>
             </Pressable>
           ) : (
             <>
               <Pressable style={styles.secondaryBtn} onPress={audio.pauseOrResumeRecording}>
                 <Text style={styles.secondaryBtnText}>
-                  {audio.isPaused ? "▶ Tiếp tục ghi" : "⏸ Tạm dừng"}
+                  {audio.isPaused ? "▶ Tiếp tục" : "⏸ Tạm dừng"}
                 </Text>
               </Pressable>
               <Pressable style={styles.stopBtn} onPress={handleStopAndFinalize}>
@@ -329,7 +555,7 @@ export default function LiveSessionScreen() {
               {asrBusy ? (
                 <ActivityIndicator color={COLORS.bg} />
               ) : (
-                <Text style={styles.primaryBtnText}>Chạy Pass 1 Local</Text>
+                <Text style={styles.primaryBtnText}>Pass 1 Local</Text>
               )}
             </Pressable>
           ) : null}
@@ -339,7 +565,7 @@ export default function LiveSessionScreen() {
             onPress={handleToggleLiveSimulator}
           >
             <Text style={styles.secondaryBtnText}>
-              {simRunning ? "■ Dừng mô phỏng Live" : "⚡ Thử Live Lyrics"}
+              {simRunning ? "■ Dừng Live" : "⚡ Thử Live"}
             </Text>
           </Pressable>
         </View>
@@ -362,18 +588,19 @@ const styles = StyleSheet.create({
   },
   headerTopRow: {
     flexDirection: "row",
+    flexWrap: "wrap",
     justifyContent: "space-between",
     alignItems: "center",
     gap: 12,
   },
   sessionTitle: { fontSize: 19, fontWeight: "800", color: COLORS.textPrimary },
   asrHint: { fontSize: 12, color: COLORS.textMuted },
-  pillGroup: { flexDirection: "row", alignItems: "center", gap: 8 },
+  pillGroup: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 },
   telemetryRow: {
     flexDirection: "row",
     flexWrap: "wrap",
     alignItems: "center",
-    gap: 14,
+    gap: 10,
   },
   modeToggle: {
     flexDirection: "row",
@@ -384,12 +611,15 @@ const styles = StyleSheet.create({
     borderColor: COLORS.borderStrong,
   },
   modeBtn: {
-    paddingHorizontal: 11,
+    paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 6,
   },
   modeBtnActive: {
     backgroundColor: COLORS.primaryMuted,
+  },
+  modeBtnEditActive: {
+    backgroundColor: COLORS.lockedBg,
   },
   modeBtnText: {
     fontSize: 12,
@@ -400,13 +630,29 @@ const styles = StyleSheet.create({
     color: COLORS.textPrimary,
     fontWeight: "700",
   },
+  modeBtnEditTextActive: {
+    color: COLORS.locked,
+    fontWeight: "700",
+  },
+  drawerToggle: {
+    backgroundColor: COLORS.surfaceElevated,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: COLORS.borderStrong,
+  },
+  drawerToggleActive: {
+    borderColor: COLORS.primary,
+  },
+  drawerToggleText: { color: COLORS.textPrimary, fontSize: 12, fontWeight: "600" },
   telemetryText: {
     fontSize: 12,
     color: COLORS.textSubtle,
     fontVariant: ["tabular-nums"],
   },
   meterTrack: {
-    width: 96,
+    width: 84,
     height: 8,
     borderRadius: 999,
     backgroundColor: COLORS.surfaceElevated,
@@ -437,27 +683,49 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: COLORS.border,
     paddingHorizontal: 20,
-    paddingVertical: 14,
+    paddingVertical: 12,
     flexDirection: "row",
     flexWrap: "wrap",
     justifyContent: "space-between",
     alignItems: "center",
     gap: 10,
   },
-  dockGroup: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10 },
-  primaryBtn: {
-    backgroundColor: COLORS.primary,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
+  dockGroup: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 },
+  bookmarkBtnUnclear: {
+    backgroundColor: COLORS.warningBg,
+    borderWidth: 1,
+    borderColor: COLORS.warning,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
     borderRadius: 10,
     minHeight: 44,
     justifyContent: "center",
   },
-  primaryBtnText: { color: COLORS.bg, fontWeight: "800", fontSize: 14 },
+  bookmarkBtnUnclearText: { color: "#FDE68A", fontWeight: "700", fontSize: 13 },
+  bookmarkBtnImportant: {
+    backgroundColor: COLORS.primaryMuted,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    borderRadius: 10,
+    minHeight: 44,
+    justifyContent: "center",
+  },
+  bookmarkBtnImportantText: { color: "#E0F2FE", fontWeight: "700", fontSize: 13 },
+  primaryBtn: {
+    backgroundColor: COLORS.primary,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderRadius: 10,
+    minHeight: 44,
+    justifyContent: "center",
+  },
+  primaryBtnText: { color: COLORS.bg, fontWeight: "800", fontSize: 13 },
   recordBtn: {
     backgroundColor: COLORS.recording,
-    paddingHorizontal: 18,
-    paddingVertical: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 11,
     borderRadius: 10,
     minHeight: 44,
     justifyContent: "center",
@@ -467,17 +735,17 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.surfaceElevated,
     borderWidth: 1,
     borderColor: COLORS.recording,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
     borderRadius: 10,
     minHeight: 44,
     justifyContent: "center",
   },
-  stopBtnText: { color: "#FCA5A5", fontWeight: "800", fontSize: 14 },
+  stopBtnText: { color: "#FCA5A5", fontWeight: "800", fontSize: 13 },
   secondaryBtn: {
     backgroundColor: COLORS.surfaceElevated,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
+    paddingHorizontal: 13,
+    paddingVertical: 11,
     borderRadius: 10,
     minHeight: 44,
     justifyContent: "center",

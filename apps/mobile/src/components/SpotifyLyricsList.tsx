@@ -26,7 +26,9 @@ export interface SpotifyLyricsListProps {
   activeTimestampMs: number;
   isLiveRecording: boolean;
   viewMode: TranscriptViewMode;
+  editingTokenId?: string | null;
   onTapToken: (segment: TranscriptSegment, token: TimedToken) => void;
+  onLongPressToken?: (segment: TranscriptSegment, token: TimedToken) => void;
 }
 
 const TOKEN_STREAM_INTERVAL_MS = 55;
@@ -59,7 +61,9 @@ export function SpotifyLyricsList({
   activeTimestampMs,
   isLiveRecording,
   viewMode,
+  editingTokenId,
   onTapToken,
+  onLongPressToken,
 }: SpotifyLyricsListProps) {
   const paragraphListRef = useRef<FlashListRef<TranscriptParagraph>>(null);
   const sentenceListRef = useRef<FlashListRef<TranscriptSegment>>(null);
@@ -254,6 +258,7 @@ export function SpotifyLyricsList({
             {visibleItems.map((entry) => {
               const { token, segment, isVolatile, needsLeadingSpace } = entry;
               const isLocked = token.lockState === "USER_LOCKED";
+              const isEditing = editingTokenId === token.id;
               const isFreshGlow = isLiveRecording && freshGlowIds.has(token.id);
               const isPlayingWord =
                 !isLiveRecording &&
@@ -265,6 +270,11 @@ export function SpotifyLyricsList({
                 <Text
                   key={token.id}
                   onPress={isVolatile ? undefined : () => onTapToken(segment, token)}
+                  onLongPress={
+                    isVolatile || !onLongPressToken
+                      ? undefined
+                      : () => onLongPressToken(segment, token)
+                  }
                   style={[
                     styles.inlineToken,
                     isActiveParagraph && styles.inlineTokenActive,
@@ -272,6 +282,7 @@ export function SpotifyLyricsList({
                     isFreshGlow && styles.inlineTokenFresh,
                     isLocked && styles.inlineTokenLocked,
                     isPlayingWord && styles.inlineTokenPlaying,
+                    isEditing && styles.inlineTokenEditing,
                   ]}
                 >
                   {needsLeadingSpace ? ` ${token.text}` : token.text}
@@ -283,7 +294,15 @@ export function SpotifyLyricsList({
         </View>
       );
     },
-    [activeTimestampMs, freshGlowIds, isLiveRecording, onTapToken, paragraphData.length]
+    [
+      activeTimestampMs,
+      editingTokenId,
+      freshGlowIds,
+      isLiveRecording,
+      onLongPressToken,
+      onTapToken,
+      paragraphData.length,
+    ]
   );
 
   const renderSentenceItem = useCallback(
@@ -320,6 +339,7 @@ export function SpotifyLyricsList({
           <Text style={styles.sentenceText} selectable>
             {visibleTokens.map((token) => {
               const isLocked = token.lockState === "USER_LOCKED";
+              const isEditing = editingTokenId === token.id;
               const isFreshGlow = isLiveRecording && freshGlowIds.has(token.id);
               const isPlayingWord =
                 !isLiveRecording &&
@@ -331,6 +351,11 @@ export function SpotifyLyricsList({
                 <Text
                   key={token.id}
                   onPress={isVolatile ? undefined : () => onTapToken(item, token)}
+                  onLongPress={
+                    isVolatile || !onLongPressToken
+                      ? undefined
+                      : () => onLongPressToken(item, token)
+                  }
                   style={[
                     styles.inlineToken,
                     isActive && styles.inlineTokenActive,
@@ -338,6 +363,7 @@ export function SpotifyLyricsList({
                     isFreshGlow && styles.inlineTokenFresh,
                     isLocked && styles.inlineTokenLocked,
                     isPlayingWord && styles.inlineTokenPlaying,
+                    isEditing && styles.inlineTokenEditing,
                   ]}
                 >
                   {token.text}
@@ -349,7 +375,15 @@ export function SpotifyLyricsList({
         </View>
       );
     },
-    [activeTimestampMs, freshGlowIds, isLiveRecording, onTapToken, sentenceData.length]
+    [
+      activeTimestampMs,
+      editingTokenId,
+      freshGlowIds,
+      isLiveRecording,
+      onLongPressToken,
+      onTapToken,
+      sentenceData.length,
+    ]
   );
 
   const emptyComponent = (
@@ -370,7 +404,7 @@ export function SpotifyLyricsList({
         <FlashList
           ref={paragraphListRef}
           data={paragraphData}
-          extraData={`${activeTimestampMs}-${isLiveRecording}-${streamTick}`}
+          extraData={`${activeTimestampMs}-${isLiveRecording}-${streamTick}-${editingTokenId ?? ""}`}
           keyExtractor={(item) => item.id}
           renderItem={renderParagraphItem}
           contentContainerStyle={styles.paragraphListContent}
@@ -383,7 +417,7 @@ export function SpotifyLyricsList({
         <FlashList
           ref={sentenceListRef}
           data={sentenceData}
-          extraData={`${activeTimestampMs}-${isLiveRecording}-${streamTick}`}
+          extraData={`${activeTimestampMs}-${isLiveRecording}-${streamTick}-${editingTokenId ?? ""}`}
           keyExtractor={(item) => item.id}
           renderItem={renderSentenceItem}
           contentContainerStyle={styles.sentenceListContent}
@@ -528,6 +562,11 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.primaryMuted,
     color: "#FFFFFF",
     fontWeight: "700",
+  },
+  inlineTokenEditing: {
+    backgroundColor: "#14532D",
+    color: "#FFFFFF",
+    fontWeight: "800",
   },
   cursor: {
     color: COLORS.primary,

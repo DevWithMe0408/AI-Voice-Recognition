@@ -16,7 +16,9 @@ import type {
   LectureSession,
 } from "../../../packages/shared-schemas/src";
 import { StatusPill } from "../src/components/StatusPill";
+import { SyncStatusBadge } from "../src/components/SyncStatusBadge";
 import {
+  countPendingSyncItems,
   createCourse,
   createSession,
   findInterruptedRecordingSessions,
@@ -24,6 +26,7 @@ import {
   listSessionsByCourse,
   seedStarterCourseIfEmpty,
 } from "../src/db/repository";
+import { runOfflineSyncQueue } from "../src/services/syncEngine";
 import { COLORS } from "../src/theme/colors";
 import {
   LANGUAGE_MODE_OPTIONS,
@@ -48,11 +51,15 @@ export default function HomeCoursesScreen() {
   const [courseName, setCourseName] = useState("");
   const [languageMode, setLanguageMode] = useState<LanguageMode>("vi_en");
   const [newSessionTitle, setNewSessionTitle] = useState("");
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [syncing, setSyncing] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
   const reloadData = useCallback(() => {
     const loadedCourses = seedStarterCourseIfEmpty();
     setCourses(loadedCourses);
     setInterruptedSessions(findInterruptedRecordingSessions());
+    setPendingSyncCount(countPendingSyncItems());
 
     const activeId =
       selectedCourseId && loadedCourses.some((c) => c.id === selectedCourseId)
@@ -61,6 +68,17 @@ export default function HomeCoursesScreen() {
     setSelectedCourseId(activeId);
     setSessions(activeId ? listSessionsByCourse(activeId) : []);
   }, [selectedCourseId]);
+
+  async function handleRunSync() {
+    setSyncing(true);
+    try {
+      const res = await runOfflineSyncQueue({ retryFailed: true });
+      setSyncNotice(res.statusMessage);
+      setPendingSyncCount(res.remainingPending);
+    } finally {
+      setSyncing(false);
+    }
+  }
 
   useFocusEffect(
     useCallback(() => {
@@ -133,6 +151,11 @@ export default function HomeCoursesScreen() {
           <StatusPill label="Offline-First SQLite" tone="success" />
         </View>
         <View style={styles.topBarRight}>
+          <SyncStatusBadge
+            pendingCount={pendingSyncCount}
+            syncing={syncing}
+            onPressSync={handleRunSync}
+          />
           <Link href="/models" asChild>
             <Pressable style={styles.navChip}>
               <Text style={styles.navChipText}>Mô hình Local</Text>
@@ -153,6 +176,16 @@ export default function HomeCoursesScreen() {
           </Pressable>
         </View>
       </View>
+
+      {/* Sync Status Notice */}
+      {syncNotice && (
+        <View style={styles.syncNoticeBar}>
+          <Text style={styles.syncNoticeText}>{syncNotice}</Text>
+          <Pressable onPress={() => setSyncNotice(null)}>
+            <Text style={styles.syncNoticeClose}>Đóng</Text>
+          </Pressable>
+        </View>
+      )}
 
       {/* Crash Recovery Banner (FR-AUDIO-03) */}
       {interruptedSessions.length > 0 && (
@@ -284,6 +317,17 @@ export default function HomeCoursesScreen() {
                   />
                 </View>
 
+                {selectedCourse.customGlossary.length > 0 && (
+                  <View style={styles.glossaryRow}>
+                    <Text style={styles.glossaryLabel}>Từ điển tự học:</Text>
+                    {selectedCourse.customGlossary.slice(0, 10).map((term) => (
+                      <View key={term} style={styles.glossaryChip}>
+                        <Text style={styles.glossaryChipText}>{term}</Text>
+                      </View>
+                    ))}
+                  </View>
+                )}
+
                 <View style={styles.newSessionBar}>
                   <TextInput
                     style={[styles.input, { flex: 1 }]}
@@ -380,6 +424,36 @@ const styles = StyleSheet.create({
     alignSelf: "flex-start",
   },
   primaryButtonText: { color: COLORS.bg, fontWeight: "800", fontSize: 14 },
+  syncNoticeBar: {
+    marginHorizontal: 20,
+    marginTop: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 10,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.primaryMuted,
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: 10,
+  },
+  syncNoticeText: { color: COLORS.textSecondary, fontSize: 13, flex: 1 },
+  syncNoticeClose: { color: COLORS.primary, fontSize: 12, fontWeight: "700" },
+  glossaryRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 6,
+  },
+  glossaryLabel: { fontSize: 12, color: COLORS.textMuted, fontWeight: "700" },
+  glossaryChip: {
+    backgroundColor: COLORS.lockedBg,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  glossaryChipText: { color: COLORS.locked, fontSize: 12, fontWeight: "700" },
   recoveryBanner: {
     marginHorizontal: 20,
     marginTop: 12,

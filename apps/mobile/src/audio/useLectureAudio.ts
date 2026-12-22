@@ -164,11 +164,15 @@ export function useLectureAudio({
         setAudioUri(finalUri);
         latestUriRef.current = finalUri;
       }
-      updateSession(sessionId, {
-        status: "pass1_done",
-        durationMs: finalDuration,
-        localAudioPath: finalUri,
-      });
+      updateSession(
+        sessionId,
+        {
+          status: "pass1_done",
+          durationMs: finalDuration,
+          localAudioPath: finalUri,
+        },
+        { queueSync: true }
+      );
       setLastFlushMs(finalDuration);
       if (finalUri && onAudioSaved) {
         onAudioSaved(finalUri, finalDuration);

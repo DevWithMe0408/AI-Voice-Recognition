@@ -6,6 +6,8 @@
   "include": [
     "**/*.ts",
     "**/*.tsx",
-    "../../packages/shared-schemas/src/**/*.ts"
+    "../../packages/shared-schemas/src/**/*.ts",
+    ".expo/types/**/*.ts",
+    "expo-env.d.ts"
   ]
 }
