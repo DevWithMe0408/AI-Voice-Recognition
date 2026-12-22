@@ -1,0 +1,55 @@
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Environment & Secrets (NEVER commit real secrets)
+.env
+.env.local
+.env.*.local
+apps/api/.env
+apps/mobile/.env
+*.p12
+*.mobileprovision
+*.cer
+
+# Node / Expo / React Native
+node_modules/
+.expo/
+dist/
+web-build/
+expo-env.d.ts
+*.jks
+*.p8
+*.key
+*.orig.*
+ios/
+android/
+*.ipa
+*.apk
+
+# Python / uv / FastAPI
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+*.egg-info/
+
+# Local SQLite & Media artifacts
+*.db
+*.sqlite
+*.sqlite3
+*.m4a
+*.wav
+*.gguf
+*.bin
+*.mlmodelc/

@@ -1,0 +1,88 @@
+name: Build iOS Dev Client (.ipa for SideStore)
+
+on:
+  workflow_dispatch:
+    inputs:
+      configuration:
+        description: "Xcode build configuration (Debug for Expo Dev Client Fast Refresh)"
+        required: false
+        default: "Debug"
+        type: choice
+        options:
+          - Debug
+          - Release
+  push:
+    tags:
+      - "ios-dev-*"
+
+jobs:
+  build-ios-dev-client:
+    name: Build Unsigned iPadOS Dev Client (.ipa)
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: apps/mobile/package-lock.json
+
+      - name: Install mobile dependencies
+        working-directory: apps/mobile
+        run: npm ci
+
+      - name: Expo Prebuild (iOS native project)
+        working-directory: apps/mobile
+        env:
+          EXPO_PUBLIC_SUPABASE_URL: ${{ vars.EXPO_PUBLIC_SUPABASE_URL || 'https://placeholder.supabase.co' }}
+          EXPO_PUBLIC_SUPABASE_ANON_KEY: ${{ vars.EXPO_PUBLIC_SUPABASE_ANON_KEY || 'placeholder-anon-key' }}
+          EXPO_PUBLIC_API_BASE_URL: ${{ vars.EXPO_PUBLIC_API_BASE_URL || 'http://127.0.0.1:8000' }}
+        run: npx expo prebuild --platform ios --clean --non-interactive
+
+      - name: Install CocoaPods
+        working-directory: apps/mobile/ios
+        run: pod install --repo-update
+
+      - name: Build unsigned iOS .app archive
+        working-directory: apps/mobile/ios
+        run: |
+          WORKSPACE=$(ls -d *.xcworkspace | head -n 1)
+          SCHEME=$(basename "$WORKSPACE" .xcworkspace)
+          echo "Building workspace=$WORKSPACE scheme=$SCHEME configuration=${{ inputs.configuration || 'Debug' }}"
+          xcodebuild \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -configuration "${{ inputs.configuration || 'Debug' }}" \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package unsigned .ipa for SideStore / AltStore
+        working-directory: apps/mobile/ios
+        run: |
+          CONFIG="${{ inputs.configuration || 'Debug' }}"
+          APP_PATH=$(find "build/Build/Products/${CONFIG}-iphoneos" -maxdepth 1 -name "*.app" | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "ERROR: Built .app bundle not found!"
+            exit 1
+          fi
+          echo "Packaging $APP_PATH into unsigned .ipa..."
+          rm -rf build/ipa Payload
+          mkdir -p Payload build/ipa
+          cp -R "$APP_PATH" Payload/
+          zip -r -y "build/ipa/LectureSyncAI-DevClient-${CONFIG}-unsigned.ipa" Payload
+
+      - name: Upload .ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LectureSyncAI-DevClient-${{ inputs.configuration || 'Debug' }}-ipa
+          path: apps/mobile/ios/build/ipa/*.ipa
+          retention-days: 14
