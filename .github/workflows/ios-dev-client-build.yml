@@ -11,6 +11,16 @@ on:
         options:
           - Debug
           - Release
+      runner:
+        description: "GitHub Actions macOS runner pool"
+        required: false
+        default: "macos-latest"
+        type: choice
+        options:
+          - macos-latest
+          - macos-26
+          - macos-15
+          - macos-15-intel
   push:
     tags:
       - "ios-dev-*"
@@ -18,7 +28,7 @@ on:
 jobs:
   build-ios-dev-client:
     name: Build Unsigned iPadOS Dev Client (.ipa)
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
     timeout-minutes: 45
 
     steps:
