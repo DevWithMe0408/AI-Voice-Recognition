@@ -73,7 +73,10 @@ venv/
 htmlcov/
 *.egg-info/
 
-# --- 6. Local Databases, Private Lecture Audio, AI Models & Temp Data ---
+# --- 6. Local Design Docs (Keep private on local disk, never push to Git) ---
+docs/
+
+# --- 7. Local Databases, Private Lecture Audio, AI Models & Temp Data ---
 *.db
 *.db-shm
 *.db-wal

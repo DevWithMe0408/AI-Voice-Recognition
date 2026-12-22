@@ -1,68 +1,66 @@
-# LectureSync AI (`AI-Voice-Recognition`)
+# LectureSync AI
 
-Ứng dụng Ghi âm, Nhận diện Giọng nói 2 Lớp (Two-Pass ASR) & Tổng hợp Bài giảng Học thuật trên **iPadOS (Apple Silicon M-series)**, phát triển từ máy **Windows**.
+**LectureSync AI** là ứng dụng ghi âm bài giảng, nhận diện giọng nói trực tiếp theo phong cách *Spotify Lyrics* và tổng hợp kiến thức học thuật dành cho **iPadOS (Apple Silicon M-series)**, hỗ trợ đa ngôn ngữ (Tiếng Việt, Tiếng Anh, Tiếng Pháp và trộn ngôn ngữ Việt–Anh/Pháp).
 
-## Tài liệu Dự án (`docs/`)
-- [01-requirements-specification.md](./docs/01-requirements-specification.md) — Đặc tả Yêu cầu Phần mềm (SRS)
-- [02-technology-evaluation-and-adr.md](./docs/02-technology-evaluation-and-adr.md) — Phân tích Công nghệ & Architecture Decision Records (ADR)
-- [03-detailed-implementation-plan.md](./docs/03-detailed-implementation-plan.md) — Kế hoạch Thực hiện Chi tiết (Phase 0 – Phase 5)
-- [04-architecture-contracts-and-data-spec.md](./docs/04-architecture-contracts-and-data-spec.md) — Hợp đồng API, State Machine & Đồng bộ Offline-First
-- [05-security-and-secrets-policy.md](./docs/05-security-and-secrets-policy.md) — Chính sách Bảo mật, Secret & Quyền riêng tư
-- [PROGRESS.md](./docs/PROGRESS.md) — Bảng theo dõi tiến độ sống (Living Tracker)
-- [AGENTS.md](./AGENTS.md) — Quy tắc thống nhất cho AI Coding Agents
+## Tính năng cốt lõi
+- **Ghi âm nền bền bỉ & Offline-first:** Ghi âm bài giảng dài 1–4 giờ dưới định dạng `.m4a` nhẹ, chạy nền khi khóa màn hình hoặc mở Split View cùng GoodNotes/PDF Viewer, lưu cục bộ trên `expo-sqlite`.
+- **Nhận diện giọng nói 2 lớp (Two-Pass ASR):**
+  - *Pass 1 (Local trên iPad):* Chạy trực tiếp trên Apple Neural Engine (`whisper.rn` + CoreML) miễn phí, hiển thị chữ chạy trực tiếp kèm mốc thời gian từng từ và Tap-to-Seek.
+  - *Pass 2 (Cloud hậu kiểm):* Định tuyến linh hoạt giữa Groq (đơn ngữ) và Soniox (trộn ngôn ngữ Việt–Anh/Pháp), hợp nhất theo trục thời gian mà vẫn giữ nguyên 100% các từ người dùng đã chỉnh sửa (`USER_LOCKED`).
+- **Tổng hợp bài giảng học thuật:** Kết hợp transcript, slide PDF và giáo trình để tạo Study Guide kèm trích dẫn mốc thời gian và trang tài liệu.
 
-## Cấu trúc Monorepo
+## Cấu trúc dự án
+- `apps/mobile`: Ứng dụng iPadOS & bản Web thử nghiệm (React Native + Expo SDK + TypeScript).
+- `apps/api`: Backend API xử lý Presigned Upload (Cloudflare R2), Pass 2 ASR và AI Synthesis (Python 3.12+ + FastAPI).
+- `packages/shared-schemas`: Kiểu dữ liệu và JSON Schema dùng chung giữa Mobile và Backend.
 
-```text
-AI-Voice-Recognition/
-├── .github/workflows/
-│   ├── backend-ci.yml                  # Ruff lint + Pytest (Python 3.12)
-│   └── ios-dev-client-build.yml        # Build unsigned iOS Dev Client (.ipa) trên macOS runner cho SideStore
-├── apps/
-│   ├── api/                            # FastAPI Backend (Python 3.12 + uv) + Supabase SQL migration
-│   └── mobile/                         # React Native + Expo SDK (Custom Dev Client) + TypeScript + Drizzle SQLite
-└── packages/
-    └── shared-schemas/                 # Shared TypeScript contracts & JSON Schemas (TimedToken, StudyGuide)
-```
+---
 
-## Hướng dẫn Khởi chạy Nhanh (Phase 0)
+## Hướng dẫn cài đặt & chạy
 
-### 0. Bật Git Pre-commit Secret Guard (bắt buộc sau khi clone)
+### Yêu cầu môi trường
+- **Node.js** 20+ và `npm`
+- **Python** 3.12+ và **`uv`**
+- **Git** (bật hook kiểm tra secret trước khi commit):
+  ```powershell
+  git config core.hooksPath .githooks
+  ```
+
+### 1. Thiết lập biến môi trường
+Sao chép file mẫu và điền thông tin kết nối cục bộ (không commit file `.env`):
 ```powershell
-git config core.hooksPath .githooks
+Copy-Item apps/api/.env.example apps/api/.env
+Copy-Item apps/mobile/.env.example apps/mobile/.env
 ```
 
-### 1. Thiết lập Supabase & Cloudflare R2
-1. Tạo project trên [Supabase](https://supabase.com), bật extension `vector` (`pgvector`), sau đó chạy file SQL migration tại [`apps/api/supabase/migrations/0001_initial_schema.sql`](./apps/api/supabase/migrations/0001_initial_schema.sql) trong **SQL Editor** (đã tích hợp sẵn Multi-tenant `user_id` + **Row-Level Security**).
-2. Tạo Private Bucket trên **Cloudflare R2** và tạo Access Key/Secret Key.
-3. Sao chép `apps/api/.env.example` -> `apps/api/.env` và `apps/mobile/.env.example` -> `apps/mobile/.env`, sau đó điền thông tin kết nối.
+Nếu dùng Supabase, chạy file migration [0001_initial_schema.sql](./apps/api/supabase/migrations/0001_initial_schema.sql) trong **Supabase SQL Editor**.
 
-### 2. Chạy Backend FastAPI (`apps/api`)
-
+### 2. Chạy Backend (`apps/api`)
 ```powershell
-cd apps/api
-uv sync --extra dev
-uv run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+uv sync --directory apps/api --extra dev
+uv run --directory apps/api uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
+- Swagger API Docs: `http://localhost:8000/docs`
+- Health check: `GET http://localhost:8000/api/v1/health`
+- Chạy kiểm thử & lint:
+  ```powershell
+  uv run --directory apps/api ruff check .
+  uv run --directory apps/api pytest -v
+  ```
 
-Kiểm tra Swagger UI tại `http://localhost:8000/docs` và health check tại `GET http://localhost:8000/api/v1/health`.
-
-Chạy kiểm thử & lint:
+### 3. Chạy ứng dụng Mobile / Web (`apps/mobile`)
 ```powershell
-uv run --directory apps/api ruff check .
-uv run --directory apps/api pytest -v
+Set-Location apps/mobile
+npm install
 ```
-
-### 3. Chạy Mobile App (`apps/mobile`) từ Windows lên iPad M-series
-
-1. **Build Dev Client `.ipa` trên GitHub Actions (chỉ cần làm 1 lần khi thay đổi native plugin):**
-   - Mở tab **Actions** trên GitHub -> chọn workflow **Build iOS Dev Client (.ipa for SideStore)** -> bấm **Run workflow**.
-   - Tải artifact `LectureSyncAI-DevClient-Debug-ipa` về, ký và cài lên iPad bằng **SideStore / AltStore** (\$0).
-2. **Phát triển hàng ngày với Fast Refresh qua Wi-Fi (< 1 giây):**
-   ```powershell
-   cd apps/mobile
-   npm install
-   npx expo start --dev-client
-   ```
-   - Quét mã QR hoặc nhập URL Metro trên app **LectureSync AI** trên iPad (cùng mạng Wi-Fi với máy Windows).
-   - Có thể chạy nhanh bản Web để test UI ngay trên Windows: `npx expo start --web`.
+- **Chạy thử nhanh trên trình duyệt (Web companion):**
+  ```powershell
+  npm run web
+  ```
+- **Chạy trên iPad thật với Fast Refresh qua Wi-Fi:**
+  1. Vào tab **Actions** trên GitHub → chạy workflow **Build iOS Dev Client (.ipa for SideStore)** → tải file `.ipa` về cài lên iPad qua **SideStore**.
+  2. Khởi chạy Metro Dev Server trên máy tính (cùng mạng Wi-Fi với iPad):
+     ```powershell
+     npm run start:dev
+     ```
+  3. Mở ứng dụng **LectureSync AI** trên iPad và kết nối tới Metro server.
