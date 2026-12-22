@@ -1,234 +1,524 @@
-import { Link } from "expo-router";
-import { useEffect, useState } from "react";
+import { Link, useFocusEffect, useRouter } from "expo-router";
+import { useCallback, useMemo, useState } from "react";
 import {
-  ActivityIndicator,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from "react-native";
 
+import type {
+  Course,
+  LanguageMode,
+  LectureSession,
+} from "../../../packages/shared-schemas/src";
 import { StatusPill } from "../src/components/StatusPill";
-import { initializeLocalDatabase } from "../src/db/client";
-import { checkApiHealth, fetchAuthMe, getApiBaseUrl } from "../src/services/api";
-import { isSupabaseConfigured, supabase } from "../src/services/supabase";
+import {
+  createCourse,
+  createSession,
+  findInterruptedRecordingSessions,
+  listCourses,
+  listSessionsByCourse,
+  seedStarterCourseIfEmpty,
+} from "../src/db/repository";
+import { COLORS } from "../src/theme/colors";
+import {
+  LANGUAGE_MODE_OPTIONS,
+  SESSION_STATUS_META,
+  formatDurationMs,
+  getLanguageOption,
+} from "../src/utils/format";
 
-export default function Phase0HomeScreen() {
-  const [sqliteReady, setSqliteReady] = useState(false);
-  const [healthText, setHealthText] = useState<string>("Not checked yet");
-  const [healthOk, setHealthOk] = useState<boolean | null>(null);
-  const [checkingHealth, setCheckingHealth] = useState(false);
+export default function HomeCoursesScreen() {
+  const router = useRouter();
+  const { width } = useWindowDimensions();
+  const isWideLayout = width >= 860;
 
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [authStatus, setAuthStatus] = useState<string>(
-    isSupabaseConfigured
-      ? "Signed out"
-      : "Set EXPO_PUBLIC_SUPABASE_URL & EXPO_PUBLIC_SUPABASE_ANON_KEY in apps/mobile/.env"
+  const [courses, setCourses] = useState<Course[]>([]);
+  const [selectedTerm, setSelectedTerm] = useState<string>("ALL");
+  const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
+  const [sessions, setSessions] = useState<LectureSession[]>([]);
+  const [interruptedSessions, setInterruptedSessions] = useState<LectureSession[]>([]);
+
+  const [showCreateForm, setShowCreateForm] = useState(false);
+  const [termName, setTermName] = useState("HK1 2026-2027");
+  const [courseName, setCourseName] = useState("");
+  const [languageMode, setLanguageMode] = useState<LanguageMode>("vi_en");
+  const [newSessionTitle, setNewSessionTitle] = useState("");
+
+  const reloadData = useCallback(() => {
+    const loadedCourses = seedStarterCourseIfEmpty();
+    setCourses(loadedCourses);
+    setInterruptedSessions(findInterruptedRecordingSessions());
+
+    const activeId =
+      selectedCourseId && loadedCourses.some((c) => c.id === selectedCourseId)
+        ? selectedCourseId
+        : (loadedCourses[0]?.id ?? null);
+    setSelectedCourseId(activeId);
+    setSessions(activeId ? listSessionsByCourse(activeId) : []);
+  }, [selectedCourseId]);
+
+  useFocusEffect(
+    useCallback(() => {
+      reloadData();
+    }, [reloadData])
   );
-  const [authMeText, setAuthMeText] = useState<string>("Sign in first to verify FastAPI JWT");
-  const [authLoading, setAuthLoading] = useState(false);
 
-  useEffect(() => {
-    setSqliteReady(initializeLocalDatabase());
+  const terms = useMemo(() => {
+    const unique = Array.from(new Set(courses.map((c) => c.termName)));
+    return ["ALL", ...unique];
+  }, [courses]);
 
-    if (!supabase) return;
-    supabase.auth.getSession().then(({ data }) => {
-      if (data.session?.user) {
-        setAuthStatus(`Signed in as ${data.session.user.email ?? data.session.user.id}`);
-      }
+  const filteredCourses = useMemo(() => {
+    if (selectedTerm === "ALL") return courses;
+    return courses.filter((c) => c.termName === selectedTerm);
+  }, [courses, selectedTerm]);
+
+  const selectedCourse = useMemo(
+    () => courses.find((c) => c.id === selectedCourseId) ?? null,
+    [courses, selectedCourseId]
+  );
+
+  function handleSelectCourse(course: Course) {
+    setSelectedCourseId(course.id);
+    setSessions(listSessionsByCourse(course.id));
+    if (!isWideLayout) {
+      router.push(`/course/${course.id}`);
+    }
+  }
+
+  function handleCreateCourse() {
+    if (!courseName.trim() || !termName.trim()) return;
+    const created = createCourse({
+      termName,
+      name: courseName,
+      defaultLanguageMode: languageMode,
     });
-  }, []);
-
-  async function handleCheckHealth() {
-    setCheckingHealth(true);
-    try {
-      const res = await checkApiHealth();
-      setHealthOk(true);
-      setHealthText(`${res.service} v${res.version} (${res.environment}) — status: ${res.status}`);
-    } catch (err) {
-      setHealthOk(false);
-      setHealthText(err instanceof Error ? err.message : "Failed to reach backend");
-    } finally {
-      setCheckingHealth(false);
-    }
+    setCourseName("");
+    setShowCreateForm(false);
+    const updated = listCourses();
+    setCourses(updated);
+    setSelectedCourseId(created.id);
+    setSessions([]);
   }
 
-  async function handleSignIn() {
-    if (!supabase) return;
-    setAuthLoading(true);
-    try {
-      const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-      if (error) throw error;
-      const session = data.session;
-      setAuthStatus(`Signed in as ${session.user.email ?? session.user.id}`);
-      const me = await fetchAuthMe(session.access_token);
-      setAuthMeText(`Verified by FastAPI: userId=${me.userId} (${me.role ?? "authenticated"})`);
-    } catch (err) {
-      setAuthStatus(err instanceof Error ? err.message : "Sign-in failed");
-    } finally {
-      setAuthLoading(false);
-    }
-  }
-
-  async function handleSignOut() {
-    if (!supabase) return;
-    await supabase.auth.signOut();
-    setAuthStatus("Signed out");
-    setAuthMeText("Sign in first to verify FastAPI JWT");
+  function handleStartNewSession(course: Course) {
+    const now = new Date();
+    const defaultTitle = `Buổi học ${String(now.getDate()).padStart(2, "0")}/${String(
+      now.getMonth() + 1
+    ).padStart(2, "0")} ${String(now.getHours()).padStart(2, "0")}:${String(
+      now.getMinutes()
+    ).padStart(2, "0")}`;
+    const created = createSession({
+      courseId: course.id,
+      title: newSessionTitle.trim() || defaultTitle,
+      languageMode: course.defaultLanguageMode,
+      status: "pass1_done",
+    });
+    setNewSessionTitle("");
+    setSessions(listSessionsByCourse(course.id));
+    router.push(`/session/${created.id}`);
   }
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      <View style={styles.hero}>
-        <Text style={styles.title}>LectureSync AI</Text>
-        <Text style={styles.subtitle}>
-          Phase 0 Verification Dashboard — Windows to iPadOS (Apple Silicon M-series)
-        </Text>
-        <View style={styles.pillRow}>
-          <StatusPill label={`Platform: ${Platform.OS}`} tone="neutral" />
-          <StatusPill
-            label={sqliteReady ? "SQLite + FTS5: Ready" : "SQLite: Native iPadOS only"}
-            tone={sqliteReady ? "success" : "warning"}
-          />
-          <StatusPill
-            label={isSupabaseConfigured ? "Supabase: Configured" : "Supabase: Needs .env"}
-            tone={isSupabaseConfigured ? "success" : "warning"}
-          />
+    <View style={styles.root}>
+      {/* Top Action Bar */}
+      <View style={styles.topBar}>
+        <View style={styles.topBarLeft}>
+          <Text style={styles.brandTitle}>Học kỳ & Môn học</Text>
+          <StatusPill label="Offline-First SQLite" tone="success" />
+        </View>
+        <View style={styles.topBarRight}>
+          <Link href="/models" asChild>
+            <Pressable style={styles.navChip}>
+              <Text style={styles.navChipText}>Mô hình Local</Text>
+            </Pressable>
+          </Link>
+          <Link href="/diagnostics" asChild>
+            <Pressable style={styles.navChip}>
+              <Text style={styles.navChipText}>Cloud / API</Text>
+            </Pressable>
+          </Link>
+          <Pressable
+            style={styles.primaryButton}
+            onPress={() => setShowCreateForm((prev) => !prev)}
+          >
+            <Text style={styles.primaryButtonText}>
+              {showCreateForm ? "Đóng form" : "+ Thêm môn học"}
+            </Text>
+          </Pressable>
         </View>
       </View>
 
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>1. FastAPI Backend Connectivity</Text>
-        <Text style={styles.meta}>Base URL: {getApiBaseUrl()}</Text>
-        <Text style={styles.output}>{healthText}</Text>
-        <Pressable style={styles.button} onPress={handleCheckHealth} disabled={checkingHealth}>
-          {checkingHealth ? (
-            <ActivityIndicator color="#0F172A" />
-          ) : (
-            <Text style={styles.buttonText}>Check GET /api/v1/health</Text>
-          )}
-        </Pressable>
-        {healthOk !== null && (
-          <StatusPill
-            label={healthOk ? "Backend reachable" : "Backend unreachable"}
-            tone={healthOk ? "success" : "error"}
-          />
+      {/* Crash Recovery Banner (FR-AUDIO-03) */}
+      {interruptedSessions.length > 0 && (
+        <View style={styles.recoveryBanner}>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={styles.recoveryTitle}>
+              Phát hiện {interruptedSessions.length} buổi học đang ghi âm dở trước đó
+            </Text>
+            <Text style={styles.recoveryText}>
+              {interruptedSessions[0].title} — đã lưu an toàn tới{" "}
+              {formatDurationMs(interruptedSessions[0].durationMs)}.
+            </Text>
+          </View>
+          <Pressable
+            style={styles.recoveryButton}
+            onPress={() => router.push(`/session/${interruptedSessions[0].id}`)}
+          >
+            <Text style={styles.recoveryButtonText}>Khôi phục ngay</Text>
+          </Pressable>
+        </View>
+      )}
+
+      {/* Create Course Form */}
+      {showCreateForm && (
+        <View style={styles.createCard}>
+          <Text style={styles.sectionTitle}>Tạo môn học mới</Text>
+          <View style={styles.formRow}>
+            <TextInput
+              style={[styles.input, { flex: 1 }]}
+              placeholder="Học kỳ (VD: HK1 2026-2027)"
+              placeholderTextColor={COLORS.textSubtle}
+              value={termName}
+              onChangeText={setTermName}
+            />
+            <TextInput
+              style={[styles.input, { flex: 2 }]}
+              placeholder="Tên môn học (VD: Cấu trúc dữ liệu & Giải thuật)"
+              placeholderTextColor={COLORS.textSubtle}
+              value={courseName}
+              onChangeText={setCourseName}
+            />
+          </View>
+          <Text style={styles.fieldLabel}>Ngôn ngữ mặc định của môn học:</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
+            {LANGUAGE_MODE_OPTIONS.map((opt) => {
+              const selected = opt.value === languageMode;
+              return (
+                <Pressable
+                  key={opt.value}
+                  style={[styles.choiceChip, selected && styles.choiceChipSelected]}
+                  onPress={() => setLanguageMode(opt.value)}
+                >
+                  <Text style={[styles.choiceChipText, selected && styles.choiceChipTextSelected]}>
+                    {opt.shortLabel} · {opt.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+          <Pressable style={styles.primaryButton} onPress={handleCreateCourse}>
+            <Text style={styles.primaryButtonText}>Lưu môn học</Text>
+          </Pressable>
+        </View>
+      )}
+
+      {/* Term Filter Chips */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={styles.termBar}
+        contentContainerStyle={styles.chipRow}
+      >
+        {terms.map((term) => {
+          const active = term === selectedTerm;
+          return (
+            <Pressable
+              key={term}
+              style={[styles.choiceChip, active && styles.choiceChipSelected]}
+              onPress={() => setSelectedTerm(term)}
+            >
+              <Text style={[styles.choiceChipText, active && styles.choiceChipTextSelected]}>
+                {term === "ALL" ? "Tất cả học kỳ" : term}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+
+      {/* Responsive Master-Detail Body */}
+      <View style={[styles.body, isWideLayout && styles.bodyWide]}>
+        {/* Left / Main Column: Course List */}
+        <ScrollView
+          style={[styles.courseListPane, isWideLayout && styles.courseListPaneWide]}
+          contentContainerStyle={styles.paneContent}
+        >
+          {filteredCourses.map((course) => {
+            const isSelected = isWideLayout && course.id === selectedCourseId;
+            const lang = getLanguageOption(course.defaultLanguageMode);
+            return (
+              <Pressable
+                key={course.id}
+                style={[styles.courseCard, isSelected && styles.courseCardSelected]}
+                onPress={() => handleSelectCourse(course)}
+              >
+                <View style={styles.courseCardHeader}>
+                  <Text style={styles.courseTerm}>{course.termName}</Text>
+                  <StatusPill label={lang.shortLabel} tone="neutral" />
+                </View>
+                <Text style={styles.courseName}>{course.name}</Text>
+                <Text style={styles.courseLangDesc}>{lang.label}</Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+
+        {/* Right Detail Pane on iPad Landscape (>= 860px) */}
+        {isWideLayout && (
+          <ScrollView style={styles.detailPane} contentContainerStyle={styles.paneContent}>
+            {selectedCourse ? (
+              <>
+                <View style={styles.detailHeader}>
+                  <View style={{ flex: 1, gap: 4 }}>
+                    <Text style={styles.courseTerm}>{selectedCourse.termName}</Text>
+                    <Text style={styles.detailTitle}>{selectedCourse.name}</Text>
+                  </View>
+                  <StatusPill
+                    label={getLanguageOption(selectedCourse.defaultLanguageMode).label}
+                    tone="neutral"
+                  />
+                </View>
+
+                <View style={styles.newSessionBar}>
+                  <TextInput
+                    style={[styles.input, { flex: 1 }]}
+                    placeholder="Tên buổi học mới (để trống để tự đặt theo ngày giờ)"
+                    placeholderTextColor={COLORS.textSubtle}
+                    value={newSessionTitle}
+                    onChangeText={setNewSessionTitle}
+                  />
+                  <Pressable
+                    style={styles.recordCta}
+                    onPress={() => handleStartNewSession(selectedCourse)}
+                  >
+                    <Text style={styles.recordCtaText}>● Bắt đầu buổi học</Text>
+                  </Pressable>
+                </View>
+
+                <Text style={styles.sectionTitle}>Danh sách buổi học ({sessions.length})</Text>
+                {sessions.length === 0 ? (
+                  <View style={styles.emptyCard}>
+                    <Text style={styles.emptyText}>
+                      Chưa có buổi học nào cho môn này. Bấm &quot;Bắt đầu buổi học&quot; để ghi âm
+                      và chạy chữ trực tiếp.
+                    </Text>
+                  </View>
+                ) : (
+                  sessions.map((session) => {
+                    const statusMeta = SESSION_STATUS_META[session.status];
+                    return (
+                      <Pressable
+                        key={session.id}
+                        style={styles.sessionCard}
+                        onPress={() => router.push(`/session/${session.id}`)}
+                      >
+                        <View style={styles.sessionCardTop}>
+                          <Text style={styles.sessionTitle}>{session.title}</Text>
+                          <StatusPill label={statusMeta.label} tone={statusMeta.tone} />
+                        </View>
+                        <View style={styles.sessionMetaRow}>
+                          <Text style={styles.sessionMeta}>
+                            Thời lượng: {formatDurationMs(session.durationMs)}
+                          </Text>
+                          <Text style={styles.sessionMeta}>
+                            Ngôn ngữ: {getLanguageOption(session.languageMode).shortLabel}
+                          </Text>
+                          <Text style={styles.sessionMeta}>
+                            {new Date(session.recordedAt).toLocaleString()}
+                          </Text>
+                        </View>
+                      </Pressable>
+                    );
+                  })
+                )}
+              </>
+            ) : (
+              <View style={styles.emptyCard}>
+                <Text style={styles.emptyText}>Chọn hoặc tạo một môn học để bắt đầu.</Text>
+              </View>
+            )}
+          </ScrollView>
         )}
       </View>
-
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>2. Supabase Auth + JWT Verification</Text>
-        <Text style={styles.output}>{authStatus}</Text>
-        <Text style={styles.meta}>{authMeText}</Text>
-
-        <TextInput
-          style={styles.input}
-          placeholder="Email"
-          placeholderTextColor="#64748B"
-          autoCapitalize="none"
-          keyboardType="email-address"
-          value={email}
-          onChangeText={setEmail}
-        />
-        <TextInput
-          style={styles.input}
-          placeholder="Password"
-          placeholderTextColor="#64748B"
-          secureTextEntry
-          value={password}
-          onChangeText={setPassword}
-        />
-
-        <View style={styles.buttonRow}>
-          <Pressable
-            style={[styles.button, !isSupabaseConfigured && styles.buttonDisabled]}
-            onPress={handleSignIn}
-            disabled={!isSupabaseConfigured || authLoading}
-          >
-            {authLoading ? (
-              <ActivityIndicator color="#0F172A" />
-            ) : (
-              <Text style={styles.buttonText}>Sign In & Verify /auth/me</Text>
-            )}
-          </Pressable>
-          <Pressable
-            style={[styles.buttonSecondary, !isSupabaseConfigured && styles.buttonDisabled]}
-            onPress={handleSignOut}
-            disabled={!isSupabaseConfigured}
-          >
-            <Text style={styles.buttonSecondaryText}>Sign Out</Text>
-          </Pressable>
-        </View>
-      </View>
-
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>3. App Navigation Skeleton (Phase 1 Ready)</Text>
-        <View style={styles.buttonRow}>
-          <Link href="/courses" asChild>
-            <Pressable style={styles.buttonSecondary}>
-              <Text style={styles.buttonSecondaryText}>Open Courses</Text>
-            </Pressable>
-          </Link>
-          <Link href="/session/demo" asChild>
-            <Pressable style={styles.buttonSecondary}>
-              <Text style={styles.buttonSecondaryText}>Preview Live Session</Text>
-            </Pressable>
-          </Link>
-        </View>
-      </View>
-    </ScrollView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: "#020617" },
-  content: { padding: 24, gap: 18, maxWidth: 860, width: "100%", alignSelf: "center" },
-  hero: { gap: 8 },
-  title: { fontSize: 30, fontWeight: "800", color: "#F8FAFC" },
-  subtitle: { fontSize: 15, color: "#94A3B8" },
-  pillRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 6 },
-  card: {
-    backgroundColor: "#0F172A",
-    borderRadius: 16,
-    padding: 18,
+  root: { flex: 1, backgroundColor: COLORS.bg },
+  topBar: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "space-between",
+    alignItems: "center",
+    paddingHorizontal: 20,
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.border,
     gap: 12,
-    borderWidth: 1,
-    borderColor: "#1E293B",
   },
-  cardTitle: { fontSize: 18, fontWeight: "700", color: "#F8FAFC" },
-  meta: { fontSize: 13, color: "#94A3B8" },
-  output: { fontSize: 14, color: "#E2E8F0" },
-  input: {
-    backgroundColor: "#020617",
-    borderWidth: 1,
-    borderColor: "#334155",
-    borderRadius: 10,
+  topBarLeft: { flexDirection: "row", alignItems: "center", gap: 10 },
+  topBarRight: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 },
+  brandTitle: { fontSize: 22, fontWeight: "800", color: COLORS.textPrimary },
+  navChip: {
+    backgroundColor: COLORS.surfaceElevated,
     paddingHorizontal: 14,
     paddingVertical: 10,
-    color: "#F8FAFC",
-    fontSize: 15,
-  },
-  buttonRow: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
-  button: {
-    backgroundColor: "#38BDF8",
-    paddingHorizontal: 16,
-    paddingVertical: 12,
     borderRadius: 10,
-    alignItems: "center",
+  },
+  navChipText: { color: COLORS.textPrimary, fontSize: 13, fontWeight: "600" },
+  primaryButton: {
+    backgroundColor: COLORS.primary,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 10,
     alignSelf: "flex-start",
   },
-  buttonDisabled: { opacity: 0.45 },
-  buttonText: { color: "#0F172A", fontWeight: "700", fontSize: 14 },
-  buttonSecondary: {
-    backgroundColor: "#1E293B",
-    paddingHorizontal: 16,
-    paddingVertical: 12,
+  primaryButtonText: { color: COLORS.bg, fontWeight: "800", fontSize: 14 },
+  recoveryBanner: {
+    marginHorizontal: 20,
+    marginTop: 12,
+    padding: 14,
+    borderRadius: 12,
+    backgroundColor: COLORS.warningBg,
+    borderWidth: 1,
+    borderColor: COLORS.warning,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  recoveryTitle: { color: "#FDE68A", fontWeight: "700", fontSize: 14 },
+  recoveryText: { color: "#FEF3C7", fontSize: 13 },
+  recoveryButton: {
+    backgroundColor: COLORS.warning,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
     borderRadius: 10,
+  },
+  recoveryButtonText: { color: COLORS.bg, fontWeight: "800", fontSize: 13 },
+  createCard: {
+    marginHorizontal: 20,
+    marginTop: 12,
+    padding: 16,
+    borderRadius: 14,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.borderStrong,
+    gap: 10,
+  },
+  formRow: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
+  input: {
+    backgroundColor: COLORS.bg,
+    borderWidth: 1,
+    borderColor: COLORS.borderStrong,
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    color: COLORS.textPrimary,
+    fontSize: 14,
+    minWidth: 180,
+  },
+  fieldLabel: { fontSize: 13, color: COLORS.textMuted, fontWeight: "600" },
+  termBar: { maxHeight: 54, paddingHorizontal: 20, marginTop: 10 },
+  chipRow: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 4 },
+  choiceChip: {
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.borderStrong,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 999,
+  },
+  choiceChipSelected: {
+    backgroundColor: COLORS.primaryMuted,
+    borderColor: COLORS.primary,
+  },
+  choiceChipText: { color: COLORS.textSecondary, fontSize: 13, fontWeight: "600" },
+  choiceChipTextSelected: { color: COLORS.textPrimary },
+  body: { flex: 1 },
+  bodyWide: { flexDirection: "row" },
+  courseListPane: { flex: 1 },
+  courseListPaneWide: {
+    maxWidth: 360,
+    borderRightWidth: 1,
+    borderRightColor: COLORS.border,
+  },
+  detailPane: { flex: 1 },
+  paneContent: { padding: 20, gap: 12 },
+  courseCard: {
+    backgroundColor: COLORS.surface,
+    borderRadius: 14,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    gap: 6,
+  },
+  courseCardSelected: {
+    borderColor: COLORS.primary,
+    backgroundColor: "#132238",
+  },
+  courseCardHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
     alignItems: "center",
   },
-  buttonSecondaryText: { color: "#F8FAFC", fontWeight: "600", fontSize: 14 },
+  courseTerm: { fontSize: 12, fontWeight: "700", color: COLORS.primary },
+  courseName: { fontSize: 17, fontWeight: "700", color: COLORS.textPrimary },
+  courseLangDesc: { fontSize: 13, color: COLORS.textMuted },
+  detailHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "flex-start",
+    gap: 12,
+  },
+  detailTitle: { fontSize: 24, fontWeight: "800", color: COLORS.textPrimary },
+  newSessionBar: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 10,
+    backgroundColor: COLORS.surface,
+    padding: 14,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  recordCta: {
+    backgroundColor: COLORS.recording,
+    paddingHorizontal: 18,
+    paddingVertical: 12,
+    borderRadius: 10,
+    justifyContent: "center",
+  },
+  recordCtaText: { color: "#FFFFFF", fontWeight: "800", fontSize: 14 },
+  sectionTitle: { fontSize: 16, fontWeight: "700", color: COLORS.textPrimary, marginTop: 4 },
+  sessionCard: {
+    backgroundColor: COLORS.surface,
+    borderRadius: 14,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    gap: 8,
+  },
+  sessionCardTop: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: 10,
+  },
+  sessionTitle: { fontSize: 16, fontWeight: "700", color: COLORS.textPrimary, flex: 1 },
+  sessionMetaRow: { flexDirection: "row", flexWrap: "wrap", gap: 14 },
+  sessionMeta: { fontSize: 12, color: COLORS.textMuted },
+  emptyCard: {
+    backgroundColor: COLORS.surface,
+    borderRadius: 14,
+    padding: 24,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  emptyText: { color: COLORS.textMuted, fontSize: 14, lineHeight: 20 },
 });
