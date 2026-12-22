@@ -1,37 +1,66 @@
-# OS & Editors
+# ==============================================================================
+# LectureSync AI — Root .gitignore (Defense-in-Depth for Secrets & Artifacts)
+# ==============================================================================
+
+# --- 1. Environment Variables & Secrets (NEVER commit real secrets) ---
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.sample
+!**/.env.template
+
+# --- 2. Certificates, Signing Keys & Cloud Credentials ---
+*.pem
+*.key
+*.p8
+*.p12
+*.cer
+*.crt
+*.jks
+*.keystore
+*.mobileprovision
+*.orig.*
+*credentials*.json
+*service-account*.json
+*service_account*.json
+google-services.json
+GoogleService-Info.plist
+.supabase/
+
+# --- 3. OS & Editors ---
 .DS_Store
 Thumbs.db
+Desktop.ini
 .vscode/
 .idea/
 *.swp
 *.swo
+*.bak
 
-# Environment & Secrets (NEVER commit real secrets)
-.env
-.env.local
-.env.*.local
-apps/api/.env
-apps/mobile/.env
-*.p12
-*.mobileprovision
-*.cer
-
-# Node / Expo / React Native
+# --- 4. Node / Expo / React Native ---
 node_modules/
 .expo/
+.expo-shared/
 dist/
 web-build/
 expo-env.d.ts
-*.jks
-*.p8
-*.key
-*.orig.*
+.metro-health-check*
+*.tsbuildinfo
+npm-debug.*
+yarn-debug.*
+yarn-error.*
 ios/
 android/
 *.ipa
 *.apk
+*.aab
 
-# Python / uv / FastAPI
+# --- 5. Python / uv / FastAPI ---
 __pycache__/
 *.py[cod]
 *$py.class
@@ -44,12 +73,24 @@ venv/
 htmlcov/
 *.egg-info/
 
-# Local SQLite & Media artifacts
+# --- 6. Local Databases, Private Lecture Audio, AI Models & Temp Data ---
 *.db
+*.db-shm
+*.db-wal
 *.sqlite
 *.sqlite3
 *.m4a
 *.wav
+*.mp3
+*.aac
+*.opus
+*.ogg
+*.flac
+*.caf
 *.gguf
 *.bin
 *.mlmodelc/
+*.mlpackage/
+local_data/
+recordings/
+tmp/
