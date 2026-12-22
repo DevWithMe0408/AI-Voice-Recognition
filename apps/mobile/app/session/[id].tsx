@@ -14,6 +14,7 @@ import {
 } from "../../src/asr/whisperEngine";
 import { useLectureAudio } from "../../src/audio/useLectureAudio";
 import { SpotifyLyricsList } from "../../src/components/SpotifyLyricsList";
+import type { TranscriptViewMode } from "../../src/components/transcriptParagraphs";
 import { StatusPill } from "../../src/components/StatusPill";
 import {
   getCourseById,
@@ -39,9 +40,11 @@ export default function LiveSessionScreen() {
   const [asrBusy, setAsrBusy] = useState(false);
   const [asrStatusText, setAsrStatusText] = useState<string>("Pass 1 Local sẵn sàng");
   const [selectedSeekNotice, setSelectedSeekNotice] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<TranscriptViewMode>("paragraph");
 
   const simTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const simStepRef = useRef(0);
+  const simCursorMsRef = useRef(0);
   const [simRunning, setSimRunning] = useState(false);
 
   const reloadSession = useCallback(() => {
@@ -114,29 +117,36 @@ export default function LiveSessionScreen() {
     }
 
     setSimRunning(true);
-    setAsrStatusText("Đang chạy mô phỏng luồng Live Pass 1 (Volatile -> Committed)...");
+    setAsrStatusText("Đang chạy mô phỏng Live Pass 1 (Chatbot Token Streaming)...");
 
-    simTimerRef.current = setInterval(() => {
-      const lineIdx = simStepRef.current % SIMULATED_LECTURE_LINES.length;
+    const lastEnd = segments.length > 0 ? segments[segments.length - 1].endMs : 0;
+    simCursorMsRef.current = lastEnd + 400;
+
+    const emitNextSimulatedSentence = () => {
+      const step = simStepRef.current;
+      const lineIdx = step % SIMULATED_LECTURE_LINES.length;
       const line = SIMULATED_LECTURE_LINES[lineIdx];
-      const baseStart = (segments.length + simStepRef.current) * 6000;
-      const baseEnd = baseStart + 5200;
 
-      // Show partial Volatile text first, then commit into SQLite 900ms later
+      // Add a 4s lecturer pause every 3 sentences to demonstrate automatic paragraph breaks
+      const gapMs = step > 0 && step % 3 === 0 ? 4000 : 350;
+      const baseStart = simCursorMsRef.current + gapMs;
+      const baseEnd = baseStart + 4600;
+      simCursorMsRef.current = baseEnd;
+
+      const committedSeq = segments.length + step;
+      simStepRef.current += 1;
+
       const partialText = line.slice(0, Math.max(12, Math.floor(line.length * 0.55)));
       setVolatileSegment({
-        id: `volatile-sim-${simStepRef.current}`,
+        id: `volatile-sim-${step}`,
         sessionId: session.id,
-        seqIndex: segments.length + simStepRef.current,
+        seqIndex: committedSeq,
         startMs: baseStart,
-        endMs: baseStart + 2600,
+        endMs: baseStart + 2200,
         source: "pass1",
         isVolatile: true,
-        tokens: buildTimedTokensForSpan(partialText, baseStart, baseStart + 2600, session.languageMode),
+        tokens: buildTimedTokensForSpan(partialText, baseStart, baseStart + 2200, session.languageMode),
       });
-
-      const committedSeq = segments.length + simStepRef.current;
-      simStepRef.current += 1;
 
       setTimeout(() => {
         const committed: TranscriptSegment = {
@@ -152,8 +162,11 @@ export default function LiveSessionScreen() {
         upsertSegment(committed, session.userId);
         setSegments((prev) => [...prev, committed]);
         setVolatileSegment(null);
-      }, 900);
-    }, 2400);
+      }, 950);
+    };
+
+    emitNextSimulatedSentence();
+    simTimerRef.current = setInterval(emitNextSimulatedSentence, 2400);
   }, [segments.length, session, simRunning]);
 
   const handleTapToken = useCallback(
@@ -222,10 +235,28 @@ export default function LiveSessionScreen() {
         </View>
 
         <View style={styles.telemetryRow}>
+          <View style={styles.modeToggle}>
+            <Pressable
+              style={[styles.modeBtn, viewMode === "paragraph" && styles.modeBtnActive]}
+              onPress={() => setViewMode("paragraph")}
+            >
+              <Text style={[styles.modeBtnText, viewMode === "paragraph" && styles.modeBtnTextActive]}>
+                Đoạn văn
+              </Text>
+            </Pressable>
+            <Pressable
+              style={[styles.modeBtn, viewMode === "sentence" && styles.modeBtnActive]}
+              onPress={() => setViewMode("sentence")}
+            >
+              <Text style={[styles.modeBtnText, viewMode === "sentence" && styles.modeBtnTextActive]}>
+                Từng câu
+              </Text>
+            </Pressable>
+          </View>
           <Text style={styles.telemetryText}>
             Flush an toàn: {formatDurationMs(audio.lastFlushMs)}
           </Text>
-          <Text style={styles.telemetryText}>Đoạn transcript: {segments.length}</Text>
+          <Text style={styles.telemetryText}>Câu: {segments.length} · Chạm từ để nghe lại</Text>
           {audio.isRecording && (
             <View style={styles.meterTrack}>
               <View style={[styles.meterFill, { width: `${Math.round(meterNormalized * 100)}%` }]} />
@@ -251,6 +282,7 @@ export default function LiveSessionScreen() {
         volatileSegment={volatileSegment}
         activeTimestampMs={activeTimestampMs}
         isLiveRecording={audio.isRecording || simRunning}
+        viewMode={viewMode}
         onTapToken={handleTapToken}
       />
 
@@ -342,6 +374,31 @@ const styles = StyleSheet.create({
     flexWrap: "wrap",
     alignItems: "center",
     gap: 14,
+  },
+  modeToggle: {
+    flexDirection: "row",
+    backgroundColor: COLORS.bg,
+    borderRadius: 9,
+    padding: 3,
+    borderWidth: 1,
+    borderColor: COLORS.borderStrong,
+  },
+  modeBtn: {
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+    borderRadius: 6,
+  },
+  modeBtnActive: {
+    backgroundColor: COLORS.primaryMuted,
+  },
+  modeBtnText: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: COLORS.textMuted,
+  },
+  modeBtnTextActive: {
+    color: COLORS.textPrimary,
+    fontWeight: "700",
   },
   telemetryText: {
     fontSize: 12,
